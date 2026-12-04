@@ -1,8 +1,11 @@
 import json
 import os
+import re
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol
 
 MLFLOW_CLIENT_ENV = {
@@ -14,6 +17,8 @@ MLFLOW_CLIENT_ENV = {
 
 for _env_key, _env_value in MLFLOW_CLIENT_ENV.items():
     os.environ.setdefault(_env_key, _env_value)
+
+MODEL_CODE_PATH_RE = re.compile(r"^(\s*model_code_path:\s*)(.+)$", re.MULTILINE)
 
 
 class InferenceModel(Protocol):
@@ -59,15 +64,41 @@ class MlflowLoadedModel:
         return records
 
 
+def normalize_windows_code_path(model_dir: Path) -> None:
+    mlmodel_file = model_dir / "MLmodel"
+    if not mlmodel_file.exists():
+        return
+    content = mlmodel_file.read_text(encoding="utf-8")
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix, raw_path = match.group(1), match.group(2).strip().strip("'\"")
+        if "\\" in raw_path or ":" in raw_path:
+            return f"{prefix}{PureWindowsPath(raw_path).name}"
+        return match.group(0)
+
+    updated = MODEL_CODE_PATH_RE.sub(_replace, content)
+    if updated != content:
+        mlmodel_file.write_text(updated, encoding="utf-8")
+
+
 def load_mlflow_model(tracking_uri: str, model_name: str, alias: str) -> MlflowLoadedModel:
     import mlflow
     from mlflow import MlflowClient
+    from mlflow.exceptions import MlflowException
 
     mlflow.set_tracking_uri(tracking_uri)
     client = MlflowClient(tracking_uri=tracking_uri)
     model_uri = f"models:/{model_name}@{alias}"
     version_info = client.get_model_version_by_alias(model_name, alias)
-    pyfunc_model = mlflow.pyfunc.load_model(model_uri)
+    try:
+        pyfunc_model = mlflow.pyfunc.load_model(model_uri)
+    except (MlflowException, OSError):
+        dst_root = Path(tempfile.mkdtemp(prefix="bookrec-mlflow-model-"))
+        downloaded = Path(
+            mlflow.artifacts.download_artifacts(artifact_uri=model_uri, dst_path=str(dst_root))
+        )
+        normalize_windows_code_path(downloaded)
+        pyfunc_model = mlflow.pyfunc.load_model(str(downloaded))
     return MlflowLoadedModel(
         name=model_name,
         version=str(version_info.version),

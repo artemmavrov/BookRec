@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from bookrec.config import SourceSettings
-from bookrec.inference import MlflowLoadedModel, load_mlflow_model
+from bookrec.inference import MlflowLoadedModel, load_mlflow_model, normalize_windows_code_path
 from bookrec.source import (
     create_source_broker,
     create_source_inspector,
@@ -156,3 +156,15 @@ def test_load_mlflow_model_uses_alias_uri(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls["alias_lookup"] == "bookrec-recommender@champion"
     assert loaded.version == "3"
     assert loaded.alias == "champion"
+
+
+def test_normalize_windows_code_path_rewrites_backslash_paths(tmp_path: Path) -> None:
+    mlmodel = tmp_path / "MLmodel"
+    mlmodel.write_text(
+        "flavors:\n  python_function:\n    model_code_path: C:\\Users\\dev\\serving.py\n",
+        encoding="utf-8",
+    )
+
+    normalize_windows_code_path(tmp_path)
+
+    assert "model_code_path: serving.py" in mlmodel.read_text(encoding="utf-8")
