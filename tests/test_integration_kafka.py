@@ -8,13 +8,16 @@ import asyncpg
 import httpx
 import pytest
 from aiokafka import AIOKafkaConsumer
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from testcontainers.kafka import KafkaContainer
 from testcontainers.postgres import PostgresContainer
 
 from bookrec.config import SourceSettings, WorkerSettings, get_settings
-from bookrec.main import app, lifespan
+from bookrec.main import create_app, lifespan
 from bookrec.schemas import TaskMessage
 from bookrec.source import run_source
+from bookrec.telemetry import setup_telemetry
 from bookrec.worker import create_worker_app
 from tests.conftest import FakeModel
 
@@ -52,9 +55,33 @@ async def test_queue_overflow_backpressure_dlq_and_idempotency_on_real_kafka(
     monkeypatch.setenv("BOOKREC_INFERENCE_DELAY_SECONDS", "0.2")
     get_settings.cache_clear()
 
+    span_exporter = InMemorySpanExporter()
+    api_telemetry = setup_telemetry(
+        default_service_name="bookrec-api",
+        instance_id="api-it",
+        span_processors=[SimpleSpanProcessor(span_exporter)],
+        set_global=False,
+        instrument_db=False,
+    )
+    worker_telemetry = setup_telemetry(
+        default_service_name="bookrec-worker",
+        instance_id="worker-it",
+        span_processors=[SimpleSpanProcessor(span_exporter)],
+        set_global=False,
+        instrument_db=False,
+    )
+    source_telemetry = setup_telemetry(
+        default_service_name="bookrec-source",
+        instance_id="source-it",
+        span_processors=[SimpleSpanProcessor(span_exporter)],
+        set_global=False,
+        instrument_db=False,
+    )
+
+    api_app = create_app(telemetry=api_telemetry)
     accepted_ids: list[UUID] = []
-    async with lifespan(app):
-        transport = httpx.ASGITransport(app=app)
+    async with lifespan(api_app):
+        transport = httpx.ASGITransport(app=api_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://api") as api_client:
             for idx in range(max_depth):
                 resp = await api_client.post("/api/v1/tasks", json={"user_id": 100 + idx, "k": 3})
@@ -69,7 +96,7 @@ async def test_queue_overflow_backpressure_dlq_and_idempotency_on_real_kafka(
                 assert rejected.status_code == 503
                 assert int(rejected.headers["Retry-After"]) >= 1
 
-            snap = await app.state.inspector.snapshot()
+            snap = await api_app.state.inspector.snapshot()
             assert snap.lag == max_depth
 
     verify_conn = await asyncpg.connect(pg_dsn)
@@ -96,6 +123,7 @@ async def test_queue_overflow_backpressure_dlq_and_idempotency_on_real_kafka(
         worker_app = create_worker_app(
             settings=worker_settings,
             model_loader=lambda _uri, _name, _alias: model,
+            telemetry=worker_telemetry,
         )
 
         csv_path = tmp_path / "batch.csv"
@@ -123,6 +151,7 @@ async def test_queue_overflow_backpressure_dlq_and_idempotency_on_real_kafka(
             summary = await run_source(
                 settings=source_settings,
                 on_publish=lambda _n, _t, depth, _w: observed_depths.append(depth),
+                telemetry=source_telemetry,
             )
             assert summary.published == 6
             assert summary.backoff_events >= 1
@@ -169,5 +198,23 @@ async def test_queue_overflow_backpressure_dlq_and_idempotency_on_real_kafka(
 
             total_rows = await verify_conn.fetchval("SELECT COUNT(*) FROM inference_tasks")
             assert total_rows == max_depth + 6
+
+        spans = span_exporter.get_finished_spans()
+        api_task_traces = {
+            s.attributes["bookrec.task_id"]: s.context.trace_id
+            for s in spans
+            if s.name == "POST /api/v1/tasks" and "bookrec.task_id" in s.attributes
+        }
+        inference_traces = {
+            s.attributes["bookrec.task_id"]: s.context.trace_id
+            for s in spans
+            if s.name == "inference" and "bookrec.task_id" in s.attributes
+        }
+        assert len(api_task_traces) == max_depth
+        for tid, expected_trace_id in api_task_traces.items():
+            assert inference_traces[tid] == expected_trace_id
     finally:
+        api_telemetry.shutdown()
+        worker_telemetry.shutdown()
+        source_telemetry.shutdown()
         await verify_conn.close()
