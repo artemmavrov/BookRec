@@ -10,9 +10,18 @@ requires-python = ">=3.12"
 dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.143.2",
+    "faststream[kafka]>=0.7.9",
     "pydantic-settings>=2.16.0",
     "structlog>=26.1.0",
     "uvicorn[standard]>=0.54.0",
+]
+
+[project.optional-dependencies]
+worker = [
+    "mlflow==3.17.2",
+    "numpy>=2.5.4",
+    "pandas>=3.1.1",
+    "scipy>=1.18.1",
 ]
 
 [build-system]
@@ -22,11 +31,13 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
+    "matplotlib>=3.11.2",
     "pre-commit>=4.7.0",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.1",
+    "testcontainers[kafka,postgres]>=4.15.0",
 ]
 
 [tool.ruff]
