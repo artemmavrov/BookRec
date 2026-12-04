@@ -1,0 +1,81 @@
+[mlflow]
+tracking_uri = "http://localhost:5000"
+eda_experiment = "bookrec-eda"
+experiment = "bookrec-recommender"
+registered_model = "bookrec-recommender"
+
+[data]
+dir = "../../data"
+upstream = "https://github.com/zygmuntz/goodbooks-10k"
+positive_threshold = 4
+to_read_weight = 0.5
+
+[split]
+seed = 42
+test_fraction = 0.2
+min_user_ratings = 5
+
+[evaluation]
+k = 10
+primary_metric = "ndcg_at_10"
+
+[runs.popularity]
+model = "popularity"
+preprocessing = "positives"
+description = "Baseline: books with the largest number of positive ratings in train"
+
+[runs.item_knn]
+model = "item_knn"
+preprocessing = "positives"
+description = "Item-based kNN with cosine similarity over positive interactions"
+neighbors = 100
+
+[runs.als_f64]
+model = "als"
+preprocessing = "positives"
+description = "Implicit ALS, 64 factors, positive interactions only"
+factors = 64
+regularization = 0.05
+iterations = 20
+alpha = 10.0
+
+[runs.als_f128]
+model = "als"
+preprocessing = "positives"
+description = "Implicit ALS with a larger latent space"
+factors = 128
+regularization = 0.1
+iterations = 20
+alpha = 10.0
+
+[runs.als_f64_all_ratings]
+model = "als"
+preprocessing = "all_ratings"
+description = "Implicit ALS trained on every rating, including negative ones, as an interaction"
+factors = 64
+regularization = 0.05
+iterations = 20
+alpha = 10.0
+
+[runs.als_f64_to_read]
+model = "als"
+preprocessing = "positives_to_read"
+description = "Implicit ALS with to-read shelves as a weak extra signal"
+factors = 64
+regularization = 0.05
+iterations = 20
+alpha = 10.0
+
+[runs.ease]
+model = "ease"
+preprocessing = "positives"
+description = "EASE closed-form linear autoencoder, weights pruned to the strongest neighbors"
+l2 = 500.0
+neighbors = 200
+
+[runs.ease_to_read]
+model = "ease"
+preprocessing = "positives_to_read"
+description = "EASE with to-read shelves as a weak extra signal"
+l2 = 500.0
+neighbors = 200
