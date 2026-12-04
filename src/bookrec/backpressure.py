@@ -2,7 +2,7 @@ import asyncio
 import math
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
@@ -272,7 +272,10 @@ class BackpressureGate:
                 self._in_flight -= 1
 
     @asynccontextmanager
-    async def wait_and_reserve(self) -> AsyncIterator[ReservationStats]:
+    async def wait_and_reserve(
+        self,
+        on_backoff: Callable[[int, int, int, float], None] | None = None,
+    ) -> AsyncIterator[ReservationStats]:
         started = time.perf_counter()
         attempts = 0
         while True:
@@ -301,6 +304,8 @@ class BackpressureGate:
                 max_seconds=self._backoff_max_seconds,
             )
             attempts += 1
+            if on_backoff is not None:
+                on_backoff(attempts, current_depth, self._max_queue_depth, delay)
             await asyncio.sleep(delay)
 
         try:
