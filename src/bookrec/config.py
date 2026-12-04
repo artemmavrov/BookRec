@@ -1,5 +1,7 @@
 from functools import lru_cache
+from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SETTINGS_CONFIG = SettingsConfigDict(env_file=".env", env_prefix="BOOKREC_", extra="ignore")
@@ -12,9 +14,42 @@ class LoggingSettings(BaseSettings):
     log_json: bool = True
 
 
-class Settings(LoggingSettings):
+class KafkaSettings(LoggingSettings):
+    kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_tasks_topic: str = "bookrec.tasks"
+    kafka_dlq_topic: str = "bookrec.tasks.dlq"
+    kafka_consumer_group: str = "bookrec-workers"
+    kafka_num_partitions: int = Field(default=8, ge=1)
+    max_queue_depth: int = Field(default=40, ge=0)
+    worker_concurrency: int = Field(default=4, ge=1)
+    prefetch_count: int = Field(default=4, ge=1)
+    inference_delay_seconds: float = Field(default=0.4, ge=0.0)
+
+
+class Settings(KafkaSettings):
     database_dsn: str
-    health_check_timeout: float = 2.0
+    health_check_timeout: float = Field(default=2.0, gt=0.0)
+    publish_timeout_seconds: float = Field(default=3.0, gt=0.0)
+
+
+class WorkerSettings(KafkaSettings):
+    database_dsn: str
+    mlflow_tracking_uri: str = "http://localhost:5000"
+    mlflow_model_name: str = "bookrec-recommender"
+    mlflow_model_alias: str = "champion"
+    max_retries: int = Field(default=3, ge=0)
+    retry_backoff_seconds: float = Field(default=0.2, ge=0.0)
+    worker_host: str = "127.0.0.1"
+    worker_port: int = Field(default=8001, ge=1, le=65535)
+    shutdown_timeout_seconds: float = Field(default=30.0, gt=0.0)
+
+
+class SourceSettings(KafkaSettings):
+    source_file: Path = Path("../data/ratings.csv")
+    source_limit: int = Field(default=200, ge=1)
+    source_default_k: int = Field(default=10, ge=1, le=100)
+    backoff_base_seconds: float = Field(default=0.05, gt=0.0)
+    backoff_max_seconds: float = Field(default=1.0, gt=0.0)
 
 
 @lru_cache

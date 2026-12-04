@@ -1,0 +1,38 @@
+[project]
+name = "bookrec-ml"
+version = "0.1.0"
+description = "EDA, training and model registration for BookRec"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.143.2",
+    "implicit>=0.7.3",
+    "matplotlib>=3.11.2",
+    "mlflow==3.17.2",
+    "numpy>=2.5.4",
+    "pandas>=3.1.1",
+    "pydantic>=2.14.1",
+    "scipy>=1.18.1",
+    "uvicorn>=0.54.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"
+
+[project.scripts]
+bookrec-ml = "bookrec_ml.cli:main"
+
+[tool.ruff]
+extend = "../pyproject.toml"
+src = ["src"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
