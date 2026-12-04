@@ -11,6 +11,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.143.2",
     "faststream[kafka]>=0.7.9",
+    "httpx>=0.28.1",
     "opentelemetry-api>=1.45.1",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.1",
     "opentelemetry-exporter-otlp-proto-http>=1.45.1",
@@ -31,6 +32,7 @@ worker = [
 ]
 
 [project.scripts]
+bookrec-agent = "bookrec.agent:main"
 bookrec-worker = "bookrec.worker:main"
 bookrec-source = "bookrec.source:main"
 
@@ -40,7 +42,6 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
     "matplotlib>=3.11.2",
     "pre-commit>=4.7.0",
     "pytest>=9.1.1",

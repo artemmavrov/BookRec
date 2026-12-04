@@ -358,6 +358,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "fastapi" },
     { name = "faststream", extra = ["kafka"] },
+    { name = "httpx" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -379,7 +380,6 @@ worker = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "matplotlib" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -394,6 +394,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "fastapi", specifier = ">=0.143.2" },
     { name = "faststream", extras = ["kafka"], specifier = ">=0.7.9" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "mlflow", marker = "extra == 'worker'", specifier = "==3.17.2" },
     { name = "numpy", marker = "extra == 'worker'", specifier = ">=2.5.4" },
     { name = "opentelemetry-api", specifier = ">=1.45.1" },
@@ -412,7 +413,6 @@ provides-extras = ["worker"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.28.1" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.1.1" },
