@@ -1,8 +1,23 @@
+include:
+  - observability/compose.yaml
+
 x-logging: &logging
   driver: json-file
   options:
     max-size: "10m"
     max-file: "3"
+
+x-telemetry-env: &telemetry-env
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  BOOKREC_ENVIRONMENT: ${BOOKREC_ENVIRONMENT:-local}
+  OTEL_RESOURCE_ATTRIBUTES: service.version=0.1.0,deployment.environment.name=${BOOKREC_ENVIRONMENT:-local}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+  OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+  OTEL_EXPORTER_OTLP_TIMEOUT: ${OTEL_EXPORTER_OTLP_TIMEOUT:-2}
+  OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_on}
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1.0}
+  OTEL_METRIC_EXPORT_INTERVAL: ${OTEL_METRIC_EXPORT_INTERVAL:-5000}
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
 
 services:
   db:
@@ -92,6 +107,8 @@ services:
     ports:
       - "8000:8000"
     environment:
+      <<: *telemetry-env
+      OTEL_SERVICE_NAME: bookrec-api
       BOOKREC_DATABASE_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       BOOKREC_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       BOOKREC_MAX_QUEUE_DEPTH: ${BOOKREC_MAX_QUEUE_DEPTH:-40}
@@ -103,9 +120,6 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      mlflow:
-        condition: service_healthy
-        required: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
@@ -116,6 +130,7 @@ services:
       - backend
       - messaging
       - serving
+      - observability
     mem_limit: 256m
     cpus: 0.5
     logging: *logging
@@ -125,9 +140,10 @@ services:
     build:
       context: .
       target: worker
-    profiles: [mlflow]
     stop_grace_period: 35s
     environment:
+      <<: *telemetry-env
+      OTEL_SERVICE_NAME: bookrec-worker
       BOOKREC_DATABASE_DSN: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       BOOKREC_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       BOOKREC_MLFLOW_TRACKING_URI: http://mlflow:5000
@@ -155,6 +171,7 @@ services:
       - backend
       - messaging
       - serving
+      - observability
     mem_limit: 768m
     cpus: 1
     logging: *logging
@@ -169,6 +186,8 @@ services:
     volumes:
       - ../data:/data:ro
     environment:
+      <<: *telemetry-env
+      OTEL_SERVICE_NAME: bookrec-source
       BOOKREC_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       BOOKREC_SOURCE_FILE: /data/ratings.csv
       BOOKREC_SOURCE_LIMIT: ${BOOKREC_SOURCE_LIMIT:-200}
@@ -180,6 +199,7 @@ services:
         condition: service_healthy
     networks:
       - messaging
+      - observability
     mem_limit: 256m
     cpus: 0.5
     logging: *logging
@@ -187,7 +207,6 @@ services:
 
   mlflow-db:
     image: postgres:16
-    profiles: [mlflow]
     environment:
       POSTGRES_USER: ${MLFLOW_DB_USER}
       POSTGRES_PASSWORD: ${MLFLOW_DB_PASSWORD}
@@ -208,7 +227,6 @@ services:
 
   artifact-store:
     image: rustfs/rustfs:1.0.4
-    profiles: [mlflow]
     environment:
       RUSTFS_ACCESS_KEY: ${ARTIFACT_STORE_ACCESS_KEY}
       RUSTFS_SECRET_KEY: ${ARTIFACT_STORE_SECRET_KEY}
@@ -234,7 +252,6 @@ services:
 
   artifact-store-init:
     image: amazon/aws-cli:2.39.2
-    profiles: [mlflow]
     entrypoint: ["/bin/sh", "-c"]
     command:
       - aws s3api head-bucket --bucket ${MLFLOW_ARTIFACT_BUCKET} 2>/dev/null || aws s3api create-bucket --bucket ${MLFLOW_ARTIFACT_BUCKET}
@@ -253,7 +270,6 @@ services:
 
   mlflow:
     build: ./mlflow
-    profiles: [mlflow]
     environment:
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${MLFLOW_DB_USER}:${MLFLOW_DB_PASSWORD}@mlflow-db:5432/${MLFLOW_DB_NAME}
       MLFLOW_ARTIFACTS_DESTINATION: s3://${MLFLOW_ARTIFACT_BUCKET}
@@ -296,3 +312,4 @@ networks:
   messaging:
   tracking:
   serving:
+  observability:

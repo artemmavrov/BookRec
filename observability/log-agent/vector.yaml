@@ -1,0 +1,51 @@
+api:
+  enabled: true
+  address: 0.0.0.0:8686
+
+sources:
+  docker_logs:
+    type: docker_logs
+    include_labels:
+      - "com.docker.compose.project=${COMPOSE_PROJECT_NAME:-bookrec}"
+    exclude_containers:
+      - vector
+      - loki
+
+transforms:
+  parse_logs:
+    type: remap
+    inputs:
+      - docker_logs
+    source: |
+      raw = string!(.message)
+      parsed, err = parse_json(raw)
+      compose_service = get(.label, ["com.docker.compose.service"]) ?? "unknown"
+      if err == null && is_object(parsed) {
+        .service = string(parsed.service) ?? string(compose_service) ?? "unknown"
+        .level = downcase(string(parsed.level) ?? "info")
+        .env = string(parsed.env) ?? "local"
+      } else {
+        .service = string(compose_service) ?? "unknown"
+        .level = "info"
+        .env = "local"
+      }
+      if !includes(["debug", "info", "warning", "warn", "error", "critical"], .level) {
+        .level = "info"
+      }
+      if .level == "warn" {
+        .level = "warning"
+      }
+
+sinks:
+  loki:
+    type: loki
+    inputs:
+      - parse_logs
+    endpoint: http://loki:3100
+    encoding:
+      codec: text
+    labels:
+      service: "{{ service }}"
+      level: "{{ level }}"
+      env: "{{ env }}"
+    out_of_order_action: accept
