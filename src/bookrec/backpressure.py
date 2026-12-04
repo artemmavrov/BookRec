@@ -9,7 +9,11 @@ from typing import Protocol
 
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-from aiokafka.errors import TopicAlreadyExistsError
+from aiokafka.errors import (
+    CoordinatorLoadInProgressError,
+    GroupCoordinatorNotAvailableError,
+    TopicAlreadyExistsError,
+)
 
 ACTIVE_GROUP_STATES = frozenset({"Stable", "PreparingRebalance", "CompletingRebalance"})
 MIN_EFFECTIVE_INFERENCE_SECONDS = 0.05
@@ -94,11 +98,22 @@ class KafkaQueueInspector:
         await self._admin.start()
         try:
             await self.ensure_topics()
+            await self._warm_coordinator()
             self._probe_consumer = AIOKafkaConsumer(bootstrap_servers=self._bootstrap_servers)
             await self._probe_consumer.start()
         except Exception:
             await self.close()
             raise
+
+    async def _warm_coordinator(self) -> None:
+        if self._admin is None:
+            return
+        for _ in range(15):
+            try:
+                await self._admin.find_coordinator(self._consumer_group)
+                return
+            except (GroupCoordinatorNotAvailableError, CoordinatorLoadInProgressError):
+                await asyncio.sleep(0.2)
 
     async def ensure_topics(self) -> None:
         if self._admin is None:
@@ -152,10 +167,9 @@ class KafkaQueueInspector:
         if not partitions:
             return QueueSnapshot(lag=0, end_offset=0, committed_offset=0, active_consumers=0)
 
-        end_offsets, group_offsets, descriptions = await asyncio.gather(
+        end_offsets, (group_offsets, descriptions) = await asyncio.gather(
             self._probe_consumer.end_offsets(partitions),
-            self._admin.list_consumer_group_offsets(self._consumer_group, partitions=partitions),
-            self._admin.describe_consumer_groups([self._consumer_group]),
+            self._fetch_group_state(partitions),
         )
 
         total_end = 0
@@ -186,6 +200,23 @@ class KafkaQueueInspector:
             committed_offset=total_committed,
             active_consumers=active_consumers,
         )
+
+    async def _fetch_group_state(
+        self,
+        partitions: list[TopicPartition],
+    ) -> tuple[dict[TopicPartition, object], list[object]]:
+        if self._admin is None:
+            return {}, []
+        try:
+            offsets, descriptions = await asyncio.gather(
+                self._admin.list_consumer_group_offsets(
+                    self._consumer_group, partitions=partitions
+                ),
+                self._admin.describe_consumer_groups([self._consumer_group]),
+            )
+            return offsets, descriptions
+        except (GroupCoordinatorNotAvailableError, CoordinatorLoadInProgressError):
+            return {}, []
 
 
 class BackpressureGate:

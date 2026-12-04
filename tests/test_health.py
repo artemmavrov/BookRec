@@ -2,9 +2,9 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from bookrec.api.v1.health import check_postgres
+from bookrec.api.v1.health import check_kafka, check_postgres
 from bookrec.config import get_settings
-from tests.conftest import FakePool
+from tests.conftest import FakeInspector, FakePool
 
 
 async def test_health_ok(client: httpx.AsyncClient) -> None:
@@ -14,10 +14,14 @@ async def test_health_ok(client: httpx.AsyncClient) -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     postgres = payload["components"]["postgres"]
+    kafka = payload["components"]["kafka"]
     assert postgres["status"] == "ok"
     assert postgres["version"] == "16.0"
     assert postgres["response_time_ms"] >= 0
     assert postgres["error"] is None
+    assert kafka["status"] == "ok"
+    assert kafka["version"] == "2.6.0"
+    assert kafka["error"] is None
 
 
 async def test_health_returns_503_when_database_is_down(
@@ -34,6 +38,23 @@ async def test_health_returns_503_when_database_is_down(
     assert postgres["status"] == "error"
     assert postgres["error"] == "OSError"
     assert postgres["version"] is None
+
+
+async def test_health_returns_503_when_kafka_is_down(
+    client: httpx.AsyncClient, inspector: FakeInspector
+) -> None:
+    inspector.error = ConnectionError("broker unreachable")
+
+    response = await client.get("/api/v1/health")
+
+    assert response.status_code == 503
+    payload = response.json()
+    assert payload["status"] == "error"
+    assert payload["components"]["postgres"]["status"] == "ok"
+    kafka = payload["components"]["kafka"]
+    assert kafka["status"] == "error"
+    assert kafka["error"] == "ConnectionError"
+    assert kafka["version"] is None
 
 
 async def test_health_returns_503_on_timeout(
@@ -105,3 +126,13 @@ async def test_check_postgres_reports_error_with_elapsed_time(pool: FakePool) ->
     assert result.error == "ConnectionError"
     assert result.version is None
     assert result.response_time_ms >= 0
+
+
+async def test_check_kafka_reports_error_with_elapsed_time(inspector: FakeInspector) -> None:
+    inspector.error = TimeoutError("slow")
+
+    result = await check_kafka(inspector, timeout_seconds=1.0)
+
+    assert result.status == "error"
+    assert result.error == "TimeoutError"
+    assert result.version is None

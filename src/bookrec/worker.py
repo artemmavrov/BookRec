@@ -60,19 +60,17 @@ class WorkerRuntime:
         self.retried_total = 0
         self._idle_event = asyncio.Event()
         self._idle_event.set()
-        self._prefetch_guard = asyncio.Semaphore(settings.prefetch_count)
 
     @asynccontextmanager
     async def track_in_flight(self) -> AsyncIterator[None]:
-        async with self._prefetch_guard:
-            self.in_flight += 1
-            self._idle_event.clear()
-            try:
-                yield
-            finally:
-                self.in_flight -= 1
-                if self.in_flight == 0:
-                    self._idle_event.set()
+        self.in_flight += 1
+        self._idle_event.clear()
+        try:
+            yield
+        finally:
+            self.in_flight -= 1
+            if self.in_flight == 0:
+                self._idle_event.set()
 
     async def drain(self, subscriber: Any, timeout_seconds: float) -> None:
         self.draining = True
