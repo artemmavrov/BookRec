@@ -1,3 +1,9 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16
@@ -18,13 +24,8 @@ services:
       - backend
     mem_limit: 256m
     cpus: 0.5
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *logging
     restart: unless-stopped
-
 
   app:
     build: .
@@ -35,6 +36,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      mlflow:
+        condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
@@ -43,17 +47,118 @@ services:
       start_period: 5s
     networks:
       - backend
+      - serving
     mem_limit: 256m
     cpus: 0.5
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *logging
+    restart: unless-stopped
+
+  mlflow-db:
+    image: postgres:16
+    profiles: [mlflow]
+    environment:
+      POSTGRES_USER: ${MLFLOW_DB_USER}
+      POSTGRES_PASSWORD: ${MLFLOW_DB_PASSWORD}
+      POSTGRES_DB: ${MLFLOW_DB_NAME}
+    volumes:
+      - mlflow-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${MLFLOW_DB_USER} -d ${MLFLOW_DB_NAME}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - tracking
+    mem_limit: 256m
+    cpus: 0.5
+    logging: *logging
+    restart: unless-stopped
+
+  artifact-store:
+    image: rustfs/rustfs:1.0.4
+    profiles: [mlflow]
+    environment:
+      RUSTFS_ACCESS_KEY: ${ARTIFACT_STORE_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${ARTIFACT_STORE_SECRET_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - mlflow-artifacts:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - tracking
+    mem_limit: 512m
+    cpus: 0.5
+    logging: *logging
+    restart: unless-stopped
+
+  artifact-store-init:
+    image: amazon/aws-cli:2.39.2
+    profiles: [mlflow]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - aws s3api head-bucket --bucket ${MLFLOW_ARTIFACT_BUCKET} 2>/dev/null || aws s3api create-bucket --bucket ${MLFLOW_ARTIFACT_BUCKET}
+    environment:
+      AWS_ENDPOINT_URL: http://artifact-store:9000
+      AWS_ACCESS_KEY_ID: ${ARTIFACT_STORE_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${ARTIFACT_STORE_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
+    depends_on:
+      artifact-store:
+        condition: service_healthy
+    networks:
+      - tracking
+    logging: *logging
+    restart: "no"
+
+  mlflow:
+    build: ./mlflow
+    profiles: [mlflow]
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${MLFLOW_DB_USER}:${MLFLOW_DB_PASSWORD}@mlflow-db:5432/${MLFLOW_DB_NAME}
+      MLFLOW_ARTIFACTS_DESTINATION: s3://${MLFLOW_ARTIFACT_BUCKET}
+      MLFLOW_SERVE_ARTIFACTS: "true"
+      MLFLOW_WORKERS: "2"
+      MLFLOW_SERVER_ALLOWED_HOSTS: localhost:*,127.0.0.1:*,mlflow:*
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      MLFLOW_S3_ENDPOINT_URL: http://artifact-store:9000
+      AWS_ACCESS_KEY_ID: ${ARTIFACT_STORE_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${ARTIFACT_STORE_SECRET_KEY}
+    ports:
+      - "127.0.0.1:5000:5000"
+    depends_on:
+      mlflow-db:
+        condition: service_healthy
+      artifact-store-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+    networks:
+      - tracking
+      - serving
+    mem_limit: 1536m
+    cpus: 1
+    logging: *logging
     restart: unless-stopped
 
 volumes:
   pgdata:
+  mlflow-pgdata:
+  mlflow-artifacts:
 
 networks:
   backend:
+  tracking:
+  serving:

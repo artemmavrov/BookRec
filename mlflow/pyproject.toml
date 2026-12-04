@@ -1,0 +1,10 @@
+[project]
+name = "bookrec-mlflow"
+version = "0.1.0"
+description = "MLflow Tracking Server image for BookRec"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mlflow==3.17.2",
+    "psycopg2-binary==2.9.13",
+    "boto3==1.43.122",
+]
