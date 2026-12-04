@@ -359,6 +359,52 @@ uv run pytest
 | `als_f64` | ALS, 64 factors | positives | 0.129 | 0.156 | 0.69 | 3.2 |
 | `popularity` | most positive ratings in train | positives | 0.0007 | 0.001 | 0.002 | 0.0 |
 
+## Terminal Reading Assistant (Lab 5)
+
+The assistant discusses books from BookRec's recommendation list. The course LLM
+gateway serves `bonsai2-27b` through its OpenAI-compatible API. The model decides when
+to call `get_recommendations` and how many books to request. The CLI submits a task to
+the BookRec API, polls its status, and returns the book titles, authors, and ranks to
+the model. Follow-up questions such as “Who wrote the second book?” use the latest
+list and recent dialogue.
+
+Run these commands from the BookRec repository with `.env` configured and a model
+registered under the `champion` alias. See [MLflow and ML Pipeline](#mlflow-and-ml-pipeline)
+for registration on a fresh stack.
+
+```powershell
+docker compose up -d
+$env:BOOKREC_LLM_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Course gateway API key' -AsSecureString)).Password
+uv run --locked bookrec-agent --user-id 4543
+```
+
+The personal gateway key is read from `BOOKREC_LLM_API_KEY` in the current shell.
+The gateway keeps prompts and responses for 30 days. Keep personal information
+and secrets out of the chat. The CLI accepts `--api-url` to point to a different
+BookRec API instance.
+
+### Defense Demo
+
+1. Ask “Как ты можешь помочь мне выбрать книгу?” to demonstrate a conversational reply.
+2. Ask “Подбери мне три книги.” The CLI shows the BookRec task ID when the API accepts it
+   and reports completion when the worker returns the list.
+3. Ask “Кто написал вторую книгу?” to demonstrate that the assistant can reference the
+   previous result. Use `/books` to see the exact list returned by BookRec.
+
+Each terminal session selects one BookRec user ID. One turn can request a list of up to
+10 books. `/reset` clears the conversation and the displayed list. `/exit`, Ctrl+C, and
+end-of-input close the session.
+
+### Design Choices
+
+- **One agent.** The same dialogue context governs both the decision to request a
+  recommendation task and the discussion of its result. A second agent would introduce
+  another model call and require synchronizing the selected list between agents.
+- **Text input and output.** Book selection here uses the user's preferences and the
+  recommender's structured title, author, and rank. A visual feature would serve
+  a different use case, such as identifying a title from a cover photo. The assistant
+  draws on the language model's general knowledge when discussing plots and themes.
+
 ## Local Development and Testing
 
 ```bash
@@ -369,7 +415,7 @@ uv run pytest -m "not integration" --cov
 uv run pytest -m integration -v
 ```
 
-Unit tests use `FakePool`, `InMemorySpanExporter`, `InMemoryMetricReader`, and FastStream's `TestKafkaBroker` with a 90% minimum coverage gate (`94%` actual, 78 tests). Integration tests spin up real `confluentinc/cp-kafka:7.6.1` (KRaft) and `postgres:16` containers via Testcontainers to verify queue overflow (`503` + `Retry-After`), backpressure throttling, idempotency, DLQ routing, and end-to-end W3C `traceparent` propagation.
+Unit tests use `FakePool`, `InMemorySpanExporter`, `InMemoryMetricReader`, FastStream's `TestKafkaBroker`, and HTTPX mock transports with a 90% minimum coverage gate. Integration tests spin up real `confluentinc/cp-kafka:7.6.1` (KRaft) and `postgres:16` containers via Testcontainers to verify queue overflow (`503` + `Retry-After`), backpressure throttling, idempotency, DLQ routing, and end-to-end W3C `traceparent` propagation.
 
 ## CD
 
