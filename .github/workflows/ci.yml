@@ -68,6 +68,30 @@ jobs:
           path: coverage.xml
           if-no-files-found: ignore
 
+  ml-test:
+    name: ML pipeline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.x"
+          enable-cache: true
+          cache-dependency-glob: ml/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run tests
+        run: uv run pytest
+
   docker-build:
     name: Docker build
     runs-on: ubuntu-latest
@@ -81,3 +105,12 @@ jobs:
 
       - name: Check that container does not run as root
         run: test "$(docker run --rm bookrec:ci id -u)" != "0"
+
+      - name: Validate compose file
+        run: docker compose --env-file .env.example --profile mlflow config --quiet
+
+      - name: Build MLflow image
+        run: docker build --tag bookrec-mlflow:ci mlflow
+
+      - name: Check that MLflow container does not run as root
+        run: test "$(docker run --rm bookrec-mlflow:ci id -u)" != "0"
