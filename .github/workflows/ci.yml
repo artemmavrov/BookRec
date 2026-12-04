@@ -28,7 +28,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --all-extras
 
       - name: Ruff lint
         run: uv run ruff check . --output-format=github
@@ -37,7 +37,7 @@ jobs:
         run: uv run ruff format --check --diff .
 
   test:
-    name: Tests and coverage
+    name: Unit tests and coverage
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -51,10 +51,10 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --all-extras
 
-      - name: Run tests with coverage
-        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
+      - name: Run unit tests with coverage
+        run: uv run pytest -m "not integration" --cov --cov-report=term-missing --cov-report=xml
 
       - name: Publish coverage summary
         if: always()
@@ -67,6 +67,26 @@ jobs:
           name: coverage-xml
           path: coverage.xml
           if-no-files-found: ignore
+
+  integration-test:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.x"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras
+
+      - name: Run Testcontainers integration tests
+        run: uv run pytest -m integration -v
 
   ml-test:
     name: ML pipeline tests
@@ -95,19 +115,25 @@ jobs:
   docker-build:
     name: Docker build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build image
+      - name: Build app image
         run: docker build --tag bookrec:ci .
 
-      - name: Check that container does not run as root
+      - name: Check that app container does not run as root
         run: test "$(docker run --rm bookrec:ci id -u)" != "0"
 
+      - name: Build worker image
+        run: docker build --target worker --tag bookrec-worker:ci .
+
+      - name: Check that worker container does not run as root
+        run: test "$(docker run --rm bookrec-worker:ci id -u)" != "0"
+
       - name: Validate compose file
-        run: docker compose --env-file .env.example --profile mlflow config --quiet
+        run: docker compose --env-file .env.example --profile mlflow --profile load config --quiet
 
       - name: Build MLflow image
         run: docker build --tag bookrec-mlflow:ci mlflow
