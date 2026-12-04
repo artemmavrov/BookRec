@@ -64,8 +64,16 @@ cp .env.example .env
 | `BOOKREC_MLFLOW_MODEL_ALIAS` | `champion` | Model Registry alias resolved once at worker startup |
 | `BOOKREC_SOURCE_FILE` | `../data/ratings.csv` | Input CSV file streamed lazily by `bookrec-source` |
 | `BOOKREC_SOURCE_LIMIT` | `200` | Number of tasks generated in a batch run |
-| `BOOKREC_LOG_LEVEL` | `INFO` | Log level |
+| `LOG_LEVEL` / `BOOKREC_LOG_LEVEL` | `INFO` | Unified log level across API, worker, source, and third-party libraries |
 | `BOOKREC_LOG_JSON` | `true` | Structured JSON logs (`true`) or console logs (`false`) |
+| `BOOKREC_ENVIRONMENT` | `local` | Environment label (`env` in logs, `deployment.environment.name` in OTel) |
+| `OTEL_SERVICE_NAME` | per service | Service name (`bookrec-api`, `bookrec-worker`, `bookrec-source`) |
+| `OTEL_RESOURCE_ATTRIBUTES` | `service.version=0.1.0,...` | OTel resource metadata (`service.instance.id` defaults to container hostname) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otel-collector:4318` | OpenTelemetry Collector OTLP endpoint (empty disables export) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | OTLP transport (`http/protobuf` default for resilient DNS reconnects, or `grpc`) |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Trace sampling strategy (`OTEL_TRACES_SAMPLER_ARG` sets ratio for `traceidratio`) |
+| `OTEL_SDK_DISABLED` | `false` | Disables OpenTelemetry SDK completely when set to `true` |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | `admin` / `admin` | Grafana login credentials |
 | `BOOKREC_HEALTH_CHECK_TIMEOUT` | `2.0` | Per-component timeout in `/api/v1/health` |
 
 ## Backpressure, Load Shedding, and Reliability Design
@@ -134,14 +142,25 @@ $$\text{Retry-After} = \max\left(1,\; \left\lceil \frac{\Delta \cdot T_{\text{in
 
 ## Running the Stack and Defense Scenarios
 
-Start the full stack (PostgreSQL, Kafka KRaft, Kafka UI, MLflow Tracking + RustFS, API, and Worker):
+Start the application pipeline only (zero observability overhead, logs to `stdout`):
 
-```powershell
-docker compose --profile mlflow up -d --build
+```bash
+docker compose up -d
+```
+
+Enable observability signals selectively via Compose profiles (`observability/compose.yaml` included from `docker-compose.yml`):
+
+```bash
+docker compose --profile logs up -d
+docker compose --profile traces up -d
+docker compose --profile metrics up -d
+docker compose --profile observability up -d
 ```
 
 - **API**: `http://localhost:8000`
-- **Kafka UI**: `http://localhost:8080` (inspect `bookrec.tasks`, `bookrec.tasks.dlq`, and `bookrec-workers` consumer group lag live)
+- **Grafana**: `http://localhost:3000` (auto-provisioned datasources, `BookRec Pipeline` dashboard, and alert rules; default `admin` / `admin`)
+- **Prometheus**: `http://localhost:9090`
+- **Kafka UI**: `http://localhost:8080`
 - **MLflow UI**: `http://localhost:5000`
 
 ### Common Demo Operations
@@ -153,17 +172,17 @@ $task = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/tasks -
 Invoke-RestMethod -Uri "http://localhost:8000/api/v1/tasks/$($task.task_id)" | ConvertTo-Json -Depth 5
 ```
 
-Run the batch load source (watch consumer lag cap at `40` in Kafka UI under `Consumers -> bookrec-workers`):
+Run the batch load source container (streams `ratings.csv` with adaptive backpressure):
 
 ```powershell
-uv run bookrec-source --file ..\data\ratings.csv --limit 200 --max-queue-depth 40
+docker compose --profile load run --rm -e BOOKREC_SOURCE_LIMIT=200 source
 ```
 
 Scale to a second worker live, perform a graceful `SIGTERM` stop, or simulate a hard `SIGKILL` crash:
 
 ```powershell
-docker compose --profile mlflow up -d --scale worker=2
-docker stop bookrec-worker-2
+docker compose --profile observability up -d --no-recreate --scale worker=2
+docker kill --signal=SIGTERM bookrec-worker-2
 docker kill --signal=SIGKILL bookrec-worker-1
 ```
 
@@ -202,6 +221,105 @@ All measurements were collected on the live Docker Compose stack (`confluentinc/
 1. **Unbounded ingestion degrades tail latency without improving throughput**: Dumping all 160 tasks in `1.11s` (`143.9 tasks/s`) finished the batch in roughly the same wall time (`19.07s` vs `20.27s`, bounded by single-worker service rate $\mu \approx 10\text{ tasks/s}$), but inflated queue depth to `148` ($3.7\times$ higher) and more than doubled end-to-end latency (`p95` rose from `6.89s` to `15.95s`; on a 100,000-row CSV, queue lag and waiting times would grow into hours).
 2. **Self-regulating producer speed at constant memory**: With `BOOKREC_MAX_QUEUE_DEPTH=40`, queue lag never exceeded `40`, source RSS remained flat at `~98.1 MB` due to lazy CSV streaming, and steady-state source throughput automatically locked onto single-worker capacity (`9.24 tasks/s`).
 3. **Zero-configuration horizontal scaling**: Scaling `--scale worker=2` rebalanced the 8 Kafka partitions across all 8 executor consumers, doubling steady-state source generation rate (`9.24 -> 19.50 tasks/s`, $2.11\times$) and cutting batch completion time nearly in half (`20.27s -> 10.98s`) and `p95` latency to `3.28s` with zero code or rate-limit changes.
+
+## Observability Stack (Logs, Traces, Metrics & Grafana)
+
+All three telemetry signals are completely decoupled from the application: services write structured JSON logs to `stdout` and push traces/metrics over OTLP to OpenTelemetry Collector. Stopping Collector, Loki, Tempo, Prometheus, or Grafana (or running `docker compose up -d` without observability profiles) never blocks or fails the pipeline.
+
+### 1. Stack Selection and Engineering Justification
+
+| Signal | Components | Rationale |
+| --- | --- | --- |
+| **Logging** | `structlog` (JSON to `stdout`) → **Vector** `0.46.1-alpine` → **Loki** `3.4.2` | `structlog` binds `task_id` via `contextvars`, injects `trace_id`/`span_id` automatically, masks DSN credentials and secret keys, and formats stdlib library loggers (`uvicorn`, `bookrec.faststream`, `aiokafka`) identically. Vector mounts `/var/run/docker.sock:ro`, filters strictly by `com.docker.compose.project`, and extracts only `{service, level, env}` as Loki labels. Loki integrates natively with Grafana (no external plugins required on cold boot) using ~112 MiB combined with Vector instead of ~2–3 GiB for ELK. |
+| **Tracing** | **OpenTelemetry SDK** (`FastAPI`, `AsyncPG`, FastStream `KafkaTelemetryMiddleware`) → **OTel Collector** `0.123.0` → **Tempo** `2.7.2` | OTel Collector decouples services from storage and runs `memory_limiter` (`limit_mib: 192`, `spike_limit_mib: 48`) strictly **before** `batch` so OOM protection triggers before buffering batches. Tempo provides low-memory local trace storage with native Grafana `tracesToLogsV2` and Exemplar integration. Default transport is `http/protobuf` (`:4318`) so container restarts cleanly re-resolve DNS on Docker bridge networks without gRPC sticky-IP collisions. |
+| **Metrics** | **OTLP Push** (`app`, `worker`, `source` → Collector → **Prometheus** `v3.2.1` OTLP receiver) + **Pull** (`kafka-exporter` `v1.8.0`) | `bookrec-source` is a short-lived batch CLI (10–80s); pure Pull scraping would miss final counters before exit and require a separate Pushgateway. OTLP Push flushes all counters on exit (`MeterProvider.shutdown()`) and lets scaled worker replicas register dynamically with distinct `service_instance_id` without editing `prometheus.yml`, while preserving **Exemplars** (`--enable-feature=exemplar-storage`). Long-lived `kafka-exporter` is pulled every `5s` (`up` health monitoring) and supplies broker-side queue lag and DLQ depth directly from Kafka. |
+| **UI & Alerts** | **Grafana** `11.6.0` | 100% file-provisioned (`observability/grafana/provisioning/*` + `dashboards/pipeline.json`) — survives `docker compose down -v && docker compose --profile observability up -d` with zero manual clicks. |
+
+### 2. Logging Schema, Cardinality, and Correlation
+
+- **Unified JSON fields**: `timestamp` (UTC ISO-8601), `level`, `logger`, `message`, `service`, `env`, `instance`, `trace_id`, `span_id`, plus contextual fields (`task_id`, `request_id`, `attempt`, `model_alias`, `model_version`).
+- **`task_id` propagation**: API and Source publish `correlation_id` and `x-task-id` Kafka headers; Worker binds `task_id` into `structlog.contextvars` upon entering `handle_task` so every downstream log, retry, and DLQ record carries `task_id` automatically.
+- **Secret and noise protection**: `redact_sensitive_data` masks URI passwords (`postgresql://user:***@db:5432/bookrec`) and sensitive keys (`password`, `secret`, `token`, `api_key`, `authorization`). `/healthz` and `/metrics` log at `DEBUG` only (`uvicorn.access` disabled), keeping `INFO` logs clean.
+- **Why only `{service, level, env}` are Loki stream labels**: Loki indexes each unique label combination as a separate log stream with its own in-memory chunk buffer. Placing unbounded fields (`task_id`, `trace_id`, `user_id`) in stream labels explodes stream cardinality to millions of 1-line chunks, causing index bloat, high memory pressure, and severe query degradation. Keeping them inside the JSON log body lets Loki compress large streams efficiently while still finding any task in seconds via `{service=~".+"} |= "<task_id>" | json`.
+
+### 3. Distributed Tracing and Sampling Strategy
+
+- **End-to-end trace**: `POST /api/v1/tasks` → `db.create_pending` (`asyncpg` `INSERT`) → `bookrec.tasks publish` (injects W3C `traceparent`) → `bookrec.tasks process` (in `bookrec-worker`, same `trace_id`) → `inference` (explicitly attaches captured OTel context inside `ThreadPoolExecutor` via `run_in_executor_with_context`, tagging `mlflow.model.alias` and `mlflow.model.version`) → `db.save_completed`.
+- **Batch source traces**: Each task emitted by `bookrec-source` opens an independent root span (`source.dispatch_task` with fresh `Context()`), preventing multi-thousand-span batch traces. Backpressure waits appear as a child span `source.backpressure_wait` with `queue_full_backoff` span events recording `attempt`, `queue_depth`, and `backoff_seconds`.
+- **Errors, retries, DLQ, and 503**: Exceptions set `StatusCode.ERROR` + `record_exception(exc)` and `bookrec.attempt`. Requeued retries and DLQ publishes propagate the original `traceparent`, so every retry attempt, `task.route_to_dlq`, and `db.save_failed` appear in one trace. HTTP `503` load-shedding responses also produce `ERROR` spans.
+- **Distinct worker replicas**: `service.instance.id` defaults to each container hostname (`HOSTNAME`), distinguishing `bookrec-worker-1` and `bookrec-worker-2` in Tempo traces, Loki logs, and Prometheus metrics.
+- **Sampling choice (`OTEL_TRACES_SAMPLER`)**:
+  - **Local / staging stand**: `parentbased_always_on` (100% sampling) so every single task, retry, 503, and defense query is guaranteed to appear in Tempo.
+  - **Production at hundreds of tasks/sec**: Head-based `parentbased_traceidratio` (e.g., `OTEL_TRACES_SAMPLER_ARG=0.05`) cuts ingestion cost by 95% at the SDK edge, or better yet, Collector **tail-based sampling** (`tail_sampling` processor) that retains **100% of error / 503 / DLQ traces** and **100% of slow traces** (e.g. latency > p95 SLO) while sampling 1–5% of healthy baseline traces.
+
+### 4. Metrics, Histogram Buckets, and Cardinality Estimate
+
+- **Custom histogram buckets**:
+  - `bookrec_worker_inference_duration_seconds`: `(0.05, 0.1, 0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.75, 1.0, 1.5, 2.5, 5.0)` — densely spaced around `BOOKREC_INFERENCE_DELAY_SECONDS=0.4s` (live verified `p50=0.425s`, `p95=0.4475s`, `p99=0.4495s`), unlike Prometheus defaults (`0.25, 0.5`) that collapse all variance into a single bin.
+  - `bookrec_api_request_duration_seconds`: `(0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)`.
+- **Active time-series cardinality budget** (assuming $I_{\text{api}}=1$, $I_{\text{worker}}=2$, $I_{\text{source}}=1$, $M=1$ model alias/version, $P=8$ Kafka partitions):
+
+| Metric | Type | Labels (cardinality) | Series Formula | Est. Series |
+| --- | --- | --- | --- | :---: |
+| `bookrec_api_requests_total` | Counter | `method`(2) × `route`(4) × `status_code`(5) × `instance`(1) | $2 \times 4 \times 5 \times 1$ | 40 |
+| `bookrec_api_request_duration_seconds` | Histogram | `method`(2) × `route`(4) × `status_code`(5) × (`le`(12)+2) | $40 \times 14$ | 560 |
+| `bookrec_source_published_total` | Counter | `instance`(1) | $1$ | 1 |
+| `bookrec_source_broker_rejections_total` | Counter | `instance`(1) | $1$ | 1 |
+| `bookrec_source_wait_seconds_total` | Counter | `instance`(1) | $1$ | 1 |
+| `bookrec_worker_tasks_total` | Counter | `outcome`(3) × `instance`(2) | $3 \times 2$ | 6 |
+| `bookrec_worker_inference_duration_seconds` | Histogram | `model_alias`(1) × `model_version`(1) × `instance`(2) × (`le`(15)+2) | $2 \times 17$ | 34 |
+| `bookrec_worker_tasks_in_flight` | Gauge | `instance`(2) | $2$ | 2 |
+| `bookrec_worker_retries_total` | Counter | `instance`(2) | $2$ | 2 |
+| `process_resident_memory_bytes` | Gauge | `service_name` × `instance` (4 app + 2 scraped) | $6$ | 6 |
+| `kafka_consumergroup_lag` + DLQ offsets | Gauge | `partition`(8 + 1) × `consumergroup`(1) | $9 \times 3$ | 27 |
+| **Total bounded active series** | | | | **~680** |
+
+If `task_id` were mistakenly added as a metric label on a single 6,000-task CSV run, a single counter would spawn **6,000 new series** and a 15-bucket histogram (`+Inf`, `_sum`, `_count`) would spawn $6{,}000 \times 17 = \mathbf{102{,}000}$ **series per batch**, exhausting Prometheus TSDB head memory rapidly.
+
+### 5. Grafana Provisioning, Signal Correlation, and Alerts
+
+- **Correlation**:
+  - **Logs → Trace**: Loki datasource `derivedFields` matches `"trace_id":"([0-9a-f]{32})"` and renders a 1-click **Open Trace in Tempo** link.
+  - **Trace → Logs**: Tempo datasource `tracesToLogsV2` queries `{service=~".+"} |= "$${__trace.id}"` in Loki, returning cross-service logs for the trace in one click.
+  - **Metrics → Trace**: Prometheus datasource `exemplarTraceIdDestinations` links latency histogram exemplars directly to Tempo traces.
+- **Provisioned Alert Rules** (`observability/grafana/provisioning/alerting/alerts.yaml`, evaluated every `10s`):
+  1. **`QueueNearCapacity`**: `sum(kafka_consumergroup_lag{consumergroup="bookrec-workers", topic="bookrec.tasks"}) > 36` (**>90%** of `max_queue_depth=40`) with **`for: 1m`**. Threshold `90%` warns before HTTP `503` shedding becomes continuous; `for: 1m` prevents flapping on brief transient micro-bursts.
+  2. **`DlqMessagesDetected`**: `sum(kafka_topic_partition_current_offset{topic="bookrec.tasks.dlq"} - kafka_topic_partition_oldest_offset{topic="bookrec.tasks.dlq"}) > 0` with **`for: 30s`**. Any message landing in the DLQ signals exhausted retries or schema corruption requiring operator triage; `for: 30s` avoids false alarms on single-scrape metadata transitions while firing promptly during incidents.
+
+### 6. Observability Memory Budget (`docker stats` under sustained 760-task load)
+
+All observability services use pinned image tags (no `latest`), named volumes, 48-hour retention (`--storage.tsdb.retention.time=48h`, Loki `retention_period: 48h`, Tempo `block_retention: 48h`), healthchecks, and explicit memory limits totaling **1,472 MiB (< 1.5 GiB)**.
+
+| Service | Pinned Image | Retention | Memory Limit | Measured RSS under Load | % of Limit |
+| --- | --- | :---: | :---: | :---: | :---: |
+| `otel-collector` | `otel/opentelemetry-collector-contrib:0.123.0` | stateless | `256 MiB` | `70.51 MiB` | `27.5%` |
+| `tempo` | `grafana/tempo:2.7.2` | `48h` | `256 MiB` | `141.70 MiB` | `55.3%` |
+| `loki` | `grafana/loki:3.4.2` | `48h` | `256 MiB` | `85.02 MiB` | `33.2%` |
+| `vector` | `timberio/vector:0.46.1-alpine` | stateless | `128 MiB` | `27.29 MiB` | `21.3%` |
+| `prometheus` | `prom/prometheus:v3.2.1` | `48h` | `256 MiB` | `47.84 MiB` | `18.7%` |
+| `kafka-exporter` | `danielqsj/kafka-exporter:v1.8.0` | stateless | `64 MiB` | `16.70 MiB` | `26.1%` |
+| `grafana` | `grafana/grafana:11.6.0` | persistent volume | `256 MiB` | `109.70 MiB` | `42.9%` |
+| **Observability Total** | | | **1,472 MiB** | **498.76 MiB** | **33.9%** |
+
+### 7. Ready-to-Use Defense Queries (LogQL & PromQL)
+
+- **Find full cross-service history of any task (`task_id`) in Loki**:
+  ```logql
+  {service=~".+"} |= "<task_id>" | json
+  ```
+- **Find all errors, DLQ routing events, or graceful shutdown events in Loki**:
+  ```logql
+  {service=~".+", level="error"}
+  {service="bookrec-worker"} |= "task_routed_to_dlq"
+  {service="bookrec-worker"} |~ "worker_draining|worker_drained"
+  ```
+- **Confirm backpressure parity & 2-worker scaling in PromQL** (verified live: 1W `source_rate ≈ 9.0/s` vs `worker_rate ≈ 9.1/s`, peak lag `40`; 2W balanced `50.5% / 49.5%` across both `service_instance_id`s):
+  ```promql
+  sum(rate(bookrec_source_published_total[30s]))
+  sum(rate(bookrec_worker_tasks_total{outcome="ok"}[30s]))
+  sum by (service_instance_id) (rate(bookrec_worker_tasks_total{outcome="ok"}[30s]))
+  histogram_quantile(0.95, sum by (le) (rate(bookrec_worker_inference_duration_seconds_bucket[1m])))
+  ```
 
 ## MLflow and ML Pipeline
 
@@ -251,7 +369,7 @@ uv run pytest -m "not integration" --cov
 uv run pytest -m integration -v
 ```
 
-Unit tests use `FakePool` and FastStream's `TestKafkaBroker` with a 90% minimum coverage gate (`95%+` actual). Integration tests spin up real `confluentinc/cp-kafka:7.6.1` (KRaft) and `postgres:16` containers via Testcontainers to verify queue overflow (`503` + `Retry-After`), backpressure throttling, idempotency, and DLQ routing end-to-end.
+Unit tests use `FakePool`, `InMemorySpanExporter`, `InMemoryMetricReader`, and FastStream's `TestKafkaBroker` with a 90% minimum coverage gate (`94%` actual, 78 tests). Integration tests spin up real `confluentinc/cp-kafka:7.6.1` (KRaft) and `postgres:16` containers via Testcontainers to verify queue overflow (`503` + `Retry-After`), backpressure throttling, idempotency, DLQ routing, and end-to-end W3C `traceparent` propagation.
 
 ## CD
 

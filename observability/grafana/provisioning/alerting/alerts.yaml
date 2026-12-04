@@ -1,0 +1,101 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: bookrec-pipeline-alerts
+    folder: BookRec
+    interval: 10s
+    rules:
+      - uid: bookrec-queue-near-capacity
+        title: QueueNearCapacity
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: sum(kafka_consumergroup_lag{consumergroup="bookrec-workers", topic="bookrec.tasks"})
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 36
+              refId: C
+        noDataState: OK
+        execErrState: Alerting
+        for: 1m
+        annotations:
+          summary: Kafka task queue depth exceeded 90% of capacity for more than 1 minute
+          description: Consumer group lag on bookrec.tasks exceeded 36/40 messages for over 1m.
+        labels:
+          severity: warning
+          service: bookrec-pipeline
+
+      - uid: bookrec-dlq-messages-detected
+        title: DlqMessagesDetected
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: sum(kafka_topic_partition_current_offset{topic="bookrec.tasks.dlq"} - kafka_topic_partition_oldest_offset{topic="bookrec.tasks.dlq"})
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+              refId: C
+        noDataState: OK
+        execErrState: Alerting
+        for: 30s
+        annotations:
+          summary: Poison messages detected in Kafka DLQ topic
+          description: One or more messages appeared in bookrec.tasks.dlq and persisted for 30s.
+        labels:
+          severity: critical
+          service: bookrec-worker

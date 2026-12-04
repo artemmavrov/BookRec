@@ -28,7 +28,10 @@ async def test_lifespan_creates_and_closes_resources(
 
     monkeypatch.setattr("bookrec.main.create_pool", fake_create_pool)
     monkeypatch.setattr("bookrec.main.create_inspector", lambda _settings: inspector)
-    monkeypatch.setattr("bookrec.main.create_producer_broker", lambda _settings: producer_broker)
+    monkeypatch.setattr(
+        "bookrec.main.create_producer_broker",
+        lambda _settings, **_kwargs: producer_broker,
+    )
 
     async with lifespan(app):
         assert app.state.pool is pool
@@ -54,7 +57,10 @@ async def test_lifespan_logs_lifecycle(
 
     monkeypatch.setattr("bookrec.main.create_pool", fake_create_pool)
     monkeypatch.setattr("bookrec.main.create_inspector", lambda _settings: inspector)
-    monkeypatch.setattr("bookrec.main.create_producer_broker", lambda _settings: producer_broker)
+    monkeypatch.setattr(
+        "bookrec.main.create_producer_broker",
+        lambda _settings, **_kwargs: producer_broker,
+    )
 
     with capture_logs() as logs:
         async with lifespan(app):

@@ -133,7 +133,9 @@ jobs:
         run: test "$(docker run --rm bookrec-worker:ci id -u)" != "0"
 
       - name: Validate compose file
-        run: docker compose --env-file .env.example --profile mlflow --profile load config --quiet
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example --profile logs --profile traces --profile metrics --profile observability --profile load config --quiet
 
       - name: Build MLflow image
         run: docker build --tag bookrec-mlflow:ci mlflow

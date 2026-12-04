@@ -205,8 +205,8 @@ async def test_worker_loads_model_once_by_alias_and_keeps_event_loop_responsive(
     captured_brokers: list[Any] = []
     original_build = build_worker_broker
 
-    def wrapped_build(cfg: WorkerSettings, getter: Any) -> tuple[Any, Any]:
-        br, sub = original_build(cfg, getter)
+    def wrapped_build(cfg: WorkerSettings, getter: Any, **kwargs: Any) -> tuple[Any, Any]:
+        br, sub = original_build(cfg, getter, **kwargs)
         captured_brokers.append(br)
         return br, sub
 
